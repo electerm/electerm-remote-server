@@ -1,0 +1,18 @@
+services:
+  broker:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      SESSION_SECONDS: ${SESSION_SECONDS:-300}
+      MAX_SESSIONS: ${MAX_SESSIONS:-10}
+      MAX_WAITING: ${MAX_WAITING:-100}
+      INVITE_SECONDS: ${INVITE_SECONDS:-600}
+      STUN_URL: ${STUN_URL-stun:stun.cloudflare.com:3478}
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_SECRET: ${TURN_SECRET:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true

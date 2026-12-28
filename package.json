@@ -1,0 +1,13 @@
+{
+  "name": "electerm-remote-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hostable rendezvous and session limits for Electerm Remote",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": { "ws": "8.23.4" }
+}
