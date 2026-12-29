@@ -1,0 +1,25 @@
+[Unit]
+Description=Electerm Remote daily egress quota
+After=network.target netfilter-persistent.service
+Before=pm2-execapp.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/electerm-remote/.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/electerm-remote/quota.py
+StateDirectory=electerm-remote
+StateDirectoryMode=0700
+RuntimeDirectory=electerm-remote
+RuntimeDirectoryMode=0755
+UMask=0022
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,46 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { once } = require('node:events')
+const fs = require('node:fs')
+const { configuration, createBroker } = require('../server')
+const { snapshot } = require('../status')
+
+test('status exposes aggregates only and is read-only', async t => {
+  const config = configuration({ TURN_URLS: 'turn:private.example:3478', TURN_SECRET: 's'.repeat(32) })
+  const server = createBroker(config)
+  t.after(() => server.shutdown())
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const url = 'http://127.0.0.1:' + server.address().port + '/api/status'
+  const res = await fetch(url)
+  assert.equal(res.status, 200)
+  const data = await res.json()
+  assert.deepEqual(Object.keys(data), ['status', 'checkedAt', 'relayTls', 'sessions', 'invitations', 'traffic'])
+  assert.deepEqual(data.sessions, { active: 0, capacity: 10, maxSeconds: 300 })
+  assert.equal(data.status, 'operational')
+  assert.equal(data.traffic, null)
+  assert.doesNotMatch(JSON.stringify(data), /private|ssssss|username|credential|room/)
+  assert.equal((await fetch(url, { method: 'POST' })).status, 405)
+  assert.equal((await fetch(url, { method: 'HEAD' })).status, 200)
+})
+
+test('snapshot distinguishes quota, capacity, missing meter and relay status', t => {
+  const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'status-'))
+  t.after(() => fs.rmSync(dir, { recursive: true }))
+  const config = configuration({ MAX_DAILY_GB: '100', DAILY_USAGE_FILE: dir + '/quota.json' })
+  const time = Date.UTC(2026, 11, 31, 23, 50)
+  const view = (a = 0, w = 0) => snapshot(config, a, w, time)
+  const report = used => fs.writeFileSync(config.usageFile, JSON.stringify({
+    used, bytes: 100e9, day: '2026-12-31', timestamp: time
+  }))
+  assert.equal(view().status, 'meter_unavailable')
+  assert.equal(view().traffic.usedBytes, null)
+  report(4567890)
+  assert.deepEqual(view().traffic, { limitBytes: 100e9, usedBytes: 4e6, resetsAt: '2027-01-01T00:00:00.000Z' })
+  assert.equal(view(10).status, 'sessions_full')
+  assert.equal(view(1, 100).status, 'invitations_full')
+  config.relayStatus = () => 'unavailable'
+  assert.equal(view().status, 'degraded')
+  report(100e9)
+  assert.equal(view(10).status, 'quota_exhausted')
+})

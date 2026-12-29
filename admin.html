@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin · Electerm Remote</title>
+<style nonce="{{nonce}}">
+:root{color-scheme:light;--bg:#f5f7f6;--surface:#fff;--ink:#192922;--muted:#556660;--line:#dce5e0;--green:#087557;--soft:#e2f5eb;--amber:#8d4c09;--warn:#fff1d9}
+*{box-sizing:border-box}
+body{max-width:1024px;padding:0 24px 30px;margin:auto;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,nav,.row,button{display:flex;align-items:center;gap:12px}
+header{height:78px;border-bottom:1px solid var(--line);font-size:18px;letter-spacing:-.6px}
+header svg{width:32px;height:32px;color:var(--green)}
+header span{border-left:1px solid var(--line);padding-left:14px;letter-spacing:0}
+nav{margin-left:auto}
+.row{justify-content:space-between;flex-wrap:wrap;margin:28px 0 14px}
+h1,h2,p{margin:0}
+h1{font-size:26px;letter-spacing:-1px}h2{font-size:18px;letter-spacing:-.5px}
+p,header span,small,label,th,footer{color:var(--muted);font-size:13px}
+button,input{font:inherit;color:inherit;padding:8px 14px;background:var(--surface);border:1px solid var(--line);border-radius:8px}
+button{cursor:pointer;font-weight:550;font-size:13px}button:hover{border-color:var(--green)}button:disabled{opacity:.55}
+form,.card,.list{background:var(--surface);border:1px solid var(--line);border-radius:14px}
+form{max-width:410px;padding:28px;margin:12vh auto}
+form button{justify-content:center;width:100%;background:#087557;color:white;font-size:15px}
+label{display:block;margin:22px 0 6px}input{width:100%;margin-bottom:16px;padding:10px}
+[role=alert]{color:var(--amber);margin-top:14px}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.card{padding:18px 20px}.card strong{display:block;font-size:26px;letter-spacing:-1px;margin:6px 0}
+.list{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap;font-size:14px}
+th,td{padding:13px 18px}th{font-weight:550;background:var(--bg)}
+td{border-top:1px solid var(--line)}td[colspan]{padding:30px 10px;text-align:center;color:var(--muted)}
+td:first-child{font-family:ui-monospace,monospace}
+.badge{display:inline-block;font-size:12px;padding:3px 9px;border-radius:12px;background:var(--soft);color:var(--green);font-weight:600}
+.warn{background:var(--warn);color:var(--amber)}
+footer{margin-top:18px}
+[hidden]{display:none!important}
+@media(max-width:700px){body{padding:0 14px 20px}header{font-size:16px;gap:8px}header span{display:none}nav{gap:6px}button{padding:7px 10px}.metrics{grid-template-columns:1fr;gap:8px}.card{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px}.card strong{margin:0 0 0 auto;font-size:20px}.card small{width:100%}td,th{padding:10px 12px}.row{margin:18px 0 10px}}
+@media(max-width:700px){
+  table,tbody,tr{display:block}
+  thead{position:absolute;overflow:hidden;width:1px;height:1px;clip-path:inset(50%)}
+  tr{padding:8px 0}tr+tr{border-top:1px solid var(--line)}
+  td{display:flex;align-items:center;justify-content:space-between;gap:16px;border:0;padding:4px 14px;white-space:normal;text-align:right}
+  td[data-label]::before{content:attr(data-label);font:13px system-ui,sans-serif;color:var(--muted);flex:none}
+  td[colspan]{justify-content:center;padding:18px 12px}
+}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101512;--surface:#19211d;--line:#34443a;--ink:#eaf2ee;--muted:#a4b6ad;--green:#76dbb7;--soft:#113a2d;--amber:#ffcb81;--warn:#483317}}
+</style>
+</head>
+<body>
+<header>
+  <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="28" height="20" rx="4"/><path d="m9 10 4 4-4 4m8 0h6m-7 6v4m-5 0h10"/></svg>
+  <strong>Electerm Remote</strong><span>Admin</span>
+  <nav hidden id="controls"><button id="refresh">Refresh</button><button id="lock">Lock</button></nav>
+</header>
+<form id="login">
+  <h1>Server admin</h1>
+  <p>View live sessions and recent TURN events.</p>
+  <label for="token">Admin token</label>
+  <input id="token" type="password" autocomplete="off" required maxlength="256">
+  <button>View sessions</button>
+  <p role="alert" id="error" hidden></p>
+</form>
+<main hidden id="dashboard">
+  <div class="row"><h1>Server activity</h1><p id="time" role="status"></p></div>
+  <div class="metrics">
+    <div class="card"><p>Occupied slots</p><strong id="slots"></strong><small id="waiting"></small></div>
+    <div class="card"><p>TURN relay</p><strong id="relay"></strong><small id="speed"></small></div>
+    <div class="card"><p>Daily egress</p><strong id="usage"></strong><small id="meter"></small></div>
+  </div>
+  <div class="row"><h2>Live sessions</h2><p id="duration"></p></div>
+  <div class="list">
+    <table aria-label="Live sessions">
+      <thead><tr><th>Session</th><th>Phase</th><th>Paired (UTC)</th><th>Time left</th><th>TURN events</th></tr></thead>
+      <tbody id="sessions"></tbody>
+    </table>
+  </div>
+  <div class="row"><h2>Recent TURN events</h2><p>Last 15 minutes · Up to 50 events</p></div>
+  <div class="list">
+    <table aria-label="Recent TURN events">
+      <thead><tr><th>Session</th><th>Time (UTC)</th><th>Endpoint</th><th>Phase</th><th>Reason</th></tr></thead>
+      <tbody id="events"></tbody>
+    </table>
+  </div>
+  <footer>One session can try several relay routes. A rejected request can coexist with a working connection. Events require the coturn notice hook and do not identify the final media route.</footer>
+</main>
+<script nonce="{{nonce}}">
+const el = id => document.getElementById(id)
+const labels = { bandwidth: 'Speed limit', relayCapacity: 'Relay capacity', allocations: 'Allocation quota', setup: 'Setup', connected: 'Connected', host: 'Host', viewer: 'Viewer' }
+const time = stamp => new Date(stamp).toISOString().slice(11, 19)
+const gb = n => (n / 1e9).toLocaleString('en-US', { maximumFractionDigits: 3 }) + ' GB'
+let token = ''
+let request
+function rows (id, data, empty) {
+  const body = el(id)
+  const headers = body.closest('table').tHead.rows[0].cells
+  body.replaceChildren()
+  if (!data.length) {
+    const cell = body.insertRow().insertCell()
+    cell.colSpan = 5
+    cell.textContent = empty
+  }
+  for (const values of data) {
+    const tr = body.insertRow()
+    for (const [i, value] of values.entries()) {
+      const cell = tr.insertCell()
+      cell.dataset.label = headers[i].textContent
+      if ((id === 'sessions' && i === 1) || (id === 'events' && i === 4)) {
+        const badge = document.createElement('span')
+        badge.className = value === 'Connected' ? 'badge' : 'badge warn'
+        badge.textContent = value
+        cell.append(badge)
+      } else cell.textContent = value
+    }
+  }
+}
+function render ({ checkedAt, sessions, invitations, turn, traffic, pairs, events, relayTls }) {
+  el('time').textContent = 'Updated ' + time(checkedAt) + ' UTC · Every 5 s'
+  el('slots').textContent = sessions.active + ' / ' + sessions.capacity
+  el('waiting').textContent = invitations.waiting + ' / ' + invitations.capacity + ' waiting hosts'
+  el('relay').textContent = turn.configured ? turn.limitMbps ? turn.limitMbps + ' Mbps' : 'Configured' : 'Off'
+  el('speed').textContent = (turn.limitMbps ? 'Rate setting · ' : '') + 'TLS ' + relayTls
+  el('usage').textContent = !traffic ? 'Unlimited' : traffic.usedBytes === null ? 'Unavailable' : gb(traffic.usedBytes)
+  el('meter').textContent = traffic ? gb(traffic.limitBytes) + ' limit · Resets 00:00 UTC' : 'No daily cap configured'
+  el('duration').textContent = sessions.maxSeconds + ' s per connected session'
+  rows('sessions', pairs.map(p => [
+    p.id, p.startedAt ? 'Connected' : 'Setup', time(p.pairedAt),
+    Math.max(0, Math.ceil((p.expiresAt - Date.parse(checkedAt)) / 1000)) + ' s',
+    p.limits.map(limit => labels[limit]).join(', ') || '—'
+  ]), 'No sessions in progress')
+  rows('events', events.map(e => [e.id, time(e.at), labels[e.side], labels[e.phase], labels[e.limit]]), 'No recent TURN events')
+}
+function lock (message) {
+  token = ''
+  request?.abort()
+  request = null
+  el('controls').hidden = el('dashboard').hidden = true
+  el('sessions').replaceChildren()
+  el('events').replaceChildren()
+  for (const field of document.querySelectorAll('.card > [id], #duration, #time')) field.textContent = ''
+  el('login').hidden = false
+  el('login').querySelector('button').disabled = false
+  el('error').hidden = !message
+  el('error').textContent = message
+  el('token').focus()
+}
+async function refresh () {
+  if (!token || request) return
+  const current = request = new AbortController()
+  el('refresh').disabled = el('login').querySelector('button').disabled = true
+  try {
+    const res = await fetch('/admin/data', {
+      headers: { Authorization: 'Bearer ' + token },
+      cache: 'no-store', redirect: 'error', credentials: 'omit',
+      signal: AbortSignal.any([current.signal, AbortSignal.timeout(8000)])
+    })
+    if (request !== current) return
+    if (res.status === 401) return lock('Check your admin token.')
+    if (!res.ok) throw Error()
+    const report = await res.json()
+    if (request !== current) return
+    render(report)
+    el('login').hidden = true
+    el('controls').hidden = el('dashboard').hidden = false
+  } catch {
+    if (request !== current) return
+    if (el('dashboard').hidden) lock('Unable to load server activity.')
+    else el('time').textContent = 'Refresh failed · Showing previous data'
+  } finally {
+    if (request === current) {
+      request = null
+      el('refresh').disabled = false
+    }
+  }
+}
+el('login').onsubmit = event => {
+  event.preventDefault()
+  if (!window.isSecureContext) return lock('Open this page on localhost or over HTTPS.')
+  token = el('token').value.trim()
+  el('token').value = ''
+  if (!token) return lock('Enter an admin token.')
+  refresh()
+}
+el('lock').onclick = () => lock('')
+el('refresh').onclick = refresh
+window.addEventListener('pagehide', () => lock(''))
+setInterval(() => { if (!document.hidden) refresh() }, 5000)
+</script>
+</body>
+</html>

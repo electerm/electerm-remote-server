@@ -5,6 +5,9 @@ services:
     ports:
       - "127.0.0.1:8787:8787"
     environment:
+      ADMIN_TOKEN: ${ADMIN_TOKEN-}
+      TURN_LIMIT_MBPS: ${TURN_LIMIT_MBPS-}
+      MAX_DAILY_GB: ${MAX_DAILY_GB-}
       SESSION_SECONDS: ${SESSION_SECONDS:-300}
       MAX_SESSIONS: ${MAX_SESSIONS:-10}
       MAX_WAITING: ${MAX_WAITING:-100}

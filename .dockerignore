@@ -2,3 +2,8 @@
 !package.json
 !package-lock.json
 !server.js
+!daily.js
+!deploy/relay-notices.js
+!status.js
+!admin.js
+!admin.html
