@@ -1,0 +1,35 @@
+services:
+  broker:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      ADMIN_TOKEN: ${ADMIN_TOKEN-}
+      TURN_LIMIT_MBPS: ${TURN_LIMIT_MBPS-}
+      MAX_DAILY_GB: ${MAX_DAILY_GB-}
+      SESSION_SECONDS: ${SESSION_SECONDS:-300}
+      MAX_SESSIONS: ${MAX_SESSIONS:-10}
+      MAX_WAITING: ${MAX_WAITING:-100}
+      INVITE_SECONDS: ${INVITE_SECONDS:-600}
+      IP_MAX_CONNECTIONS: ${IP_MAX_CONNECTIONS:-8}
+      IP_CONNECTIONS_PER_MINUTE: ${IP_CONNECTIONS_PER_MINUTE:-20}
+      IP_MAX_WAITING: ${IP_MAX_WAITING:-3}
+      IP_MAX_SESSIONS: ${IP_MAX_SESSIONS:-2}
+      IP_PAIRS_PER_HOUR: ${IP_PAIRS_PER_HOUR:-10}
+      IP_DAILY_MINUTES: ${IP_DAILY_MINUTES:-60}
+      IP_FAILURES_PER_MINUTE: ${IP_FAILURES_PER_MINUTE:-5}
+      IP_COOLDOWN_SECONDS: ${IP_COOLDOWN_SECONDS:-60}
+      IP_MAX_TRACKED: ${IP_MAX_TRACKED:-50000}
+      IPV6_PREFIX: ${IPV6_PREFIX:-64}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES-}
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER-}
+      IP_USAGE_FILE: ${IP_USAGE_FILE-}
+      DAILY_USAGE_FILE: ${DAILY_USAGE_FILE-}
+      STUN_URL: ${STUN_URL-stun:stun.cloudflare.com:3478}
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_SECRET: ${TURN_SECRET:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true

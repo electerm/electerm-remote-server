@@ -2,6 +2,7 @@
 !package.json
 !package-lock.json
 !server.js
+!direct-tls.js
 !daily.js
 !deploy/relay-notices.js
 !status.js
