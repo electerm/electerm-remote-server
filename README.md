@@ -4,31 +4,125 @@ Pair two [Electerm desktop apps](https://github.com/electerm/electerm) across th
 
 This is a preview for the Internet mode of Electerm Remote. LAN-only releases cannot join these invitations. The server has no dependency on a hosted Electerm account, a database or a Cloudflare account.
 
-## Try it on one computer
+## Self-host with Docker Compose
 
-Use Node.js 22 or newer.
+**Use your server's IP and port.** The default setup serves secure WebSockets
+(WSS) directly on TCP port `8443`. It creates and renews its own TLS certificate.
+You don't need a domain, a reverse proxy or a certificate service.
+
+> **Desktop compatibility** — Both desktops need Electerm support for verifying a
+> custom server's public key fingerprint. Clients that only trust public certificates
+> cannot connect to this listener. Use the [reverse proxy setup](#use-a-reverse-proxy)
+> with those clients.
+>
+> **Upgrading an existing proxy deployment?** The default Compose file now publishes
+> port `8443` and moves WebSocket upgrades off the private HTTP port. Use
+> `docker compose -f compose.proxy.yaml up --build -d` to keep the previous behavior.
+
+### Start the server
+
+On a machine reachable from both desktops, allow TCP port `8443` from their
+networks. For example, on Alibaba Cloud ECS use the instance's public IPv4 address
+and set an inbound security group rule. Keep port `8787` private. The desktop
+password protects your desktop. Anyone who can reach the broker can use it to
+pair their own devices, so restrict access to a private server at the firewall.
 
 ```sh
 git clone https://github.com/electerm/electerm-remote-server.git
 cd electerm-remote-server
-npm ci
-npm test
-npm start
+docker compose up --build -d
+docker compose logs broker
 ```
 
-The default listener is `127.0.0.1:8787`. Check [local health](http://127.0.0.1:8787/healthz) for the number of paired sessions, capacity and waiting invitations. Use two separate desktop instances with the Internet feature.
+To publish a different port, set `TLS_PORT` in the project's `.env` before
+starting. The broker prints its **server public key fingerprint** at startup.
+Read it from a trusted server console or SSH session.
 
-1. On the host, open **Settings → Electerm Remote → Custom server**, enter `127.0.0.1:8787` and select **Start sharing**.
-2. Copy the invitation into **Quick Connect** on the viewer. Enter the password separately. Share both only with someone you trust.
-3. The host must approve the viewer before capture starts. Only approve someone you expect. Stop sharing to end the session. Temporary-only invitations are single use.
+### Connect the desktops
 
-For repeated connections, set a static password on the host. Paste the **Static link** into the **Host** field of an Electerm Remote bookmark on the viewer, or choose **New bookmark** from the viewer toolbar. Password updates keep the same link. Deleting the password retires it. The host can listen automatically on startup and must approve every Internet connection. Waiting, setup, session and traffic limits apply to both types of links.
+1. On the host, open **Settings → Electerm Remote → Custom server**. Enter
+   `203.0.113.10:8443` with your own server's IPv4 address and published port.
+   Electerm supplies `wss://` and `/v1`.
+2. Select **Start sharing**. Compare the complete fingerprint with the server
+   console before trusting the key. If it differs, stop and check the server.
+3. Send the invitation and password separately. On the viewer, paste the invitation
+   into **Quick Connect**, verify the server fingerprint and enter the password.
 
-Only the literal loopback host `127.0.0.1` uses plain WebSocket transport for local testing. The invitation contains the server address, so use a reachable TLS hostname for separate computers.
+A temporary invitation is single-use. For repeated connections, set a static
+password and save the static link as an Electerm Remote bookmark on the viewer.
+The server fingerprint identifies the broker. The desktop password authenticates
+the viewer to the host.
 
-## Self-host with Docker Compose
+### Keep the same fingerprint
 
-Use one server process for the whole pool. The Compose file publishes only to loopback. Put a TLS reverse proxy on the same machine and give it a hostname with a valid certificate. For example, a Caddy site for a hostname you control can forward WebSocket upgrades like this.
+The `broker-identity` volume stores the private key. Keep the volume across
+upgrades and protect any backups. Removing it (including with `docker compose down -v`)
+creates a new identity on the next start. After intentional key replacement,
+verify the new fingerprint on each desktop through a trusted channel.
+
+The displayed value is `SHA256:` followed by the unpadded base64url encoding of
+the SHA-256 digest of the leaf public key's DER SubjectPublicKeyInfo (SPKI).
+The certificate is generated in memory on startup and refreshed after 300 days
+using the same key. Its serial number and certificate digest can change while
+the public key fingerprint stays the same.
+
+### Run directly with Node.js
+
+Use Node.js 22 or newer and OpenSSL 3 or newer on the server. From the cloned
+repository, run the following commands on Linux.
+
+```sh
+npm ci
+TLS_BIND=0.0.0.0 TLS_PORT=8443 npm start
+```
+
+The key defaults to `state/tls/server-key.pem`. Use a persistent, private
+directory writable by the broker user. The HTTP listener stays on
+`127.0.0.1:8787` by default. Check it locally with
+`curl http://127.0.0.1:8787/healthz`. Only WebSocket upgrades on `/v1` are
+served on the direct TLS port. Management, health and status routes stay on HTTP.
+
+### Try it on one computer
+
+For local testing, run `npm ci`, `npm test` and `npm start` with `TLS_PORT`
+unset. Enter `127.0.0.1:8787` in **Custom server** in one desktop instance
+and open the invitation in another instance on that machine. Only the literal
+address `127.0.0.1` uses plain WebSockets. Invitations include the server address.
+
+## Use a reverse proxy
+
+Use this alternative for a publicly trusted certificate or an existing proxy.
+Use one server process for the whole pool. The proxy Compose file publishes
+only `127.0.0.1:8787`. Forward `/v1` from the TLS reverse proxy on the same
+machine. Keep `/healthz` and `/admin` private. Both desktops must trust the
+certificate for the [domain name](#with-a-domain-name) or
+[public IPv4 address](#with-a-public-ipv4-address) in the invitation.
+
+Set limits in a local `.env` before starting. For example, allow five sessions of up to one hour each.
+
+```ini
+MAX_SESSIONS=5
+SESSION_SECONDS=3600
+CLIENT_IP_HEADER=x-real-ip
+# Set TRUSTED_PROXIES to the address from which the broker sees the proxy.
+# For native loopback forwarding, use TRUSTED_PROXIES=127.0.0.1,::1
+```
+
+```sh
+docker compose -f compose.proxy.yaml up --build -d
+curl http://127.0.0.1:8787/healthz
+```
+
+Keep the proxy's idle timeout above 45 seconds and allow WebSocket ping/pong frames. Configure connection and request rate limits at the reverse proxy. Restrict access to a trusted network if the service is private. The broker accepts any compatible desktop client that can reach it. The desktop password authenticates the viewer to the host, not subscribers to your service.
+
+Choose one proxy setup below. In **Settings → Electerm Remote → Custom server**,
+enter just the hostname or IPv4 address and optional port (default `443`).
+Electerm adds `wss://` and `/v1` automatically.
+
+### With a domain name
+
+Point your domain at the server. Replace `remote.example.org` with your hostname
+in this Caddyfile and enter the same hostname in Electerm.
 
 ```caddyfile
 remote.example.org {
@@ -38,22 +132,70 @@ remote.example.org {
 }
 ```
 
-Set limits in a local `.env` before starting. For example, allow five sessions of up to one hour each.
+### With a public IPv4 address
 
-```ini
-MAX_SESSIONS=5
-SESSION_SECONDS=3600
-CLIENT_IP_HEADER=x-real-ip
-# Set TRUSTED_PROXIES to the address from which the broker sees Caddy.
-# For native loopback forwarding, use TRUSTED_PROXIES=127.0.0.1,::1
+This example uses Nginx and [Certbot 5.4 or newer](https://letsencrypt.org/2026/03/11/shorter-certs-certbot/)
+on a dedicated Linux server running systemd. Replace `203.0.113.10` throughout
+with your public IPv4 address. Allow inbound TCP traffic on port 80 for certificate
+validation and renewal, and on port 443 for Electerm. Keep port 8787 on loopback.
+
+First, let Let's Encrypt verify the IP over HTTP. Add this block to a file
+that Nginx includes inside `http`, such as `/etc/nginx/conf.d/electerm-remote.conf`.
+
+```nginx
+server {
+    listen 80;
+    server_name 203.0.113.10;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/letsencrypt; }
+    location / { return 404; }
+}
 ```
+
+Create the challenge directory, reload Nginx and request the IP certificate.
+The deploy hook reloads Nginx after each successful renewal.
 
 ```sh
-docker compose up --build -d
-curl http://127.0.0.1:8787/healthz
+sudo mkdir -p /var/www/letsencrypt
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot certonly --webroot -w /var/www/letsencrypt \
+  --preferred-profile shortlived --ip-address 203.0.113.10 \
+  --cert-name electerm-remote --deploy-hook 'systemctl reload nginx'
 ```
 
-Use `remote.example.org:443` as the custom server in Electerm. Keep the proxy's idle timeout above 45 seconds and allow WebSocket ping/pong frames. Keep the health endpoint private. Configure connection and request rate limits at the reverse proxy. Restrict access to a trusted network if the service is private. The broker accepts any compatible desktop client that can reach it. The desktop password authenticates the viewer to the host, not subscribers to your service.
+Keep the port 80 block for renewals. Append this block to the same file.
+Only one site can be the default on this listener. Making it the default lets
+Nginx serve the IP certificate when the client omits the TLS server name.
+
+```nginx
+server {
+    listen 443 ssl default_server;
+    server_name 203.0.113.10;
+    ssl_certificate /etc/letsencrypt/live/electerm-remote/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/electerm-remote/privkey.pem;
+
+    location = /v1 {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 90s;
+    }
+    location / { return 404; }
+}
+```
+
+[Let's Encrypt IP certificates](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)
+last only 160 hours. Verify that Certbot's renewal timer or cron job runs at
+least daily, then reload Nginx and test renewal.
+
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot renew --cert-name electerm-remote --dry-run --run-deploy-hooks
+```
+
+Enter `203.0.113.10:443` in **Custom server** and select **Start sharing**.
+Paste the invitation into **Quick Connect** on the second desktop.
 
 ## Configuration
 
@@ -70,6 +212,9 @@ Use `remote.example.org:443` as the custom server in Electerm. Keep the proxy's 
 | `STUN_URL` | `stun:stun.cloudflare.com:3478` | Replace with your own STUN server or set empty to disable |
 | `TURN_URLS` | empty | Comma-separated TURN URLs for restrictive networks |
 | `TURN_SECRET` | empty | Server-only shared secret for coturn REST authentication |
+| `TLS_PORT` | Compose `8443`, native unset | Public TCP port in default Compose. In native Node, enables direct WSS and moves WebSocket upgrades to this port. Leave unset for local or proxy mode. |
+| `TLS_BIND` | `127.0.0.1` | Native WSS bind address. Compose listens on all container interfaces. |
+| `TLS_DIR` | `state/tls` | Native server key directory. Compose uses the persistent `broker-identity` volume. |
 | `BIND`, `PORT` | `127.0.0.1`, `8787` | Native Node listener. Compose binds the container internally and publishes on loopback |
 
 A join reserves a slot synchronously. Setup has a separate 60-second deadline. When full, new hosts and new joins get a capacity error. Existing sessions keep running. A rejected join leaves its waiting invitation usable until expiry. Disconnect, time limit, failed authentication or denied consent ends a pair and releases its slot. Closing or restarting the server ends its sessions. The daily traffic budget is shared by everyone using the same server.
@@ -94,7 +239,9 @@ The broker enforces the following defaults without requiring a login or a client
 | `TRUSTED_PROXIES` | unset | Comma-separated proxy IPs or CIDRs. Only listed peers may supply client addresses |
 | `CLIENT_IP_HEADER` | `x-forwarded-for` | One of `x-forwarded-for`, `x-real-ip` or `cf-connecting-ip` |
 
-**Configure the proxy before serving multiple users.** By default the socket peer is the client. With a proxy this puts everyone in one group. In Docker the peer may be the bridge gateway. Identify the actual trusted peer for your network, keep the origin private and have the proxy overwrite the selected single-address header. For X-Forwarded-For the broker walks from right to left through trusted hops only. Missing or invalid addresses from a trusted peer fail with HTTP 400. For a Cloudflare origin, restrict access to your proxy and follow its [visitor IP guidance](https://developers.cloudflare.com/fundamentals/reference/http-headers/#trust-visitor-ip-headers). Keep trusted ranges current.
+Direct WSS uses the socket peer address and ignores forwarded IP headers.
+
+**For reverse proxy deployments, configure the proxy before serving multiple users.** By default the socket peer is the client. With a proxy this puts everyone in one group. In Docker the peer may be the bridge gateway. Identify the actual trusted peer for your network, keep the origin private and have the proxy overwrite the selected single-address header. For X-Forwarded-For the broker walks from right to left through trusted hops only. Missing or invalid addresses from a trusted peer fail with HTTP 400. For a Cloudflare origin, restrict access to your proxy and follow its [visitor IP guidance](https://developers.cloudflare.com/fundamentals/reference/http-headers/#trust-visitor-ip-headers). Keep trusted ranges current.
 
 Each pairing charges both endpoint groups once. Two peers in one group share one charge and use two sockets. Pairing consumes an hourly slot before ICE credentials are issued, even if setup fails. The broker reserves up to `SESSION_SECONDS` from both daily budgets and shortens the advertised lease, expiry and TURN credential lifetime to fit the smaller remaining whole-second allowance. Connected time starts when both endpoints send `active`. On close, unused time is released. Parallel sessions consume time separately. At 00:00 UTC, live reservations carry only their remaining time into the new day. These limits govern broker leases. They cannot measure direct media or revoke outstanding TURN allocations.
 

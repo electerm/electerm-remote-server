@@ -1,3 +1,4 @@
+const { directTls } = require('./direct-tls')
 const { existsSync } = require('node:fs')
 const { dailyLimit } = require('./daily')
 const { statusHandler } = require('./status')
@@ -28,7 +29,13 @@ function configuration (env = process.env) {
     throw new Error('Configure TURN_URLS and a shared TURN_SECRET of at least 32 characters')
   }
   return {
-    ip: ipConfiguration(env),
+    tls: env.TLS_PORT ? {
+      port: integer(env.TLS_PORT, undefined, 65535),
+      bind: env.TLS_BIND || '127.0.0.1',
+      directory: env.TLS_DIR || 'state/tls'
+    } : null,
+    // Direct clients are never trusted to supply proxy headers.
+    ip: ipConfiguration(env.TLS_PORT ? { ...env, TRUSTED_PROXIES: '' } : env),
     adminToken: env.ADMIN_TOKEN,
     dailyGB: env.MAX_DAILY_GB ? integer(env.MAX_DAILY_GB, undefined, 9000000) : 0,
     relayMbps: env.TURN_LIMIT_MBPS ? integer(env.TURN_LIMIT_MBPS, undefined, 1000000) : undefined,
@@ -76,8 +83,9 @@ function createBroker (config = configuration()) {
   })
   server.publicStatus = status
   server.admin = admin
+  if (config.tls) server.tlsServer = directTls(config.tls.directory)
   const wss = new WebSocketServer({
-    server,
+    server: server.tlsServer || server,
     path: '/v1',
     maxPayload: 128 * 1024,
     perMessageDeflate: false,
@@ -253,6 +261,7 @@ function createBroker (config = configuration()) {
       ws.terminate()
     }
     wss.close()
+    server.tlsServer?.close()
     server.close()
   }
   return server
@@ -260,10 +269,16 @@ function createBroker (config = configuration()) {
 
 if (require.main === module) {
   if (existsSync('.env')) process.loadEnvFile()
-  const server = createBroker()
+  const config = configuration()
+  const server = createBroker(config)
   if (process.env.ELECTERM_NOTICE_SOCKET) require('./deploy/relay-notices')(server, process.env.ELECTERM_NOTICE_SOCKET)
   server.listen(integer(process.env.PORT, 8787, 65535), process.env.BIND || '127.0.0.1', () => {
-    console.log('Electerm Remote listening on port ' + server.address().port)
+    if (!config.tls) return console.log('Electerm Remote listening on port ' + server.address().port)
+    const { port, bind } = config.tls
+    server.tlsServer.listen(port, bind, () => {
+      console.log('Electerm Remote WSS listening on ' + bind + ':' + port)
+      console.log('Server public key fingerprint ' + server.tlsServer.fingerprint)
+    })
   })
   process.once('SIGTERM', server.shutdown)
   process.once('SIGINT', server.shutdown)
