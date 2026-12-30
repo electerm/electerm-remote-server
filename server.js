@@ -2,9 +2,13 @@ const { existsSync } = require('node:fs')
 const { dailyLimit } = require('./daily')
 const { statusHandler } = require('./status')
 const { adminHandler } = require('./admin')
+const { ipConfiguration, ipLimits } = require('./ip-limits')
 const { createServer } = require('node:http')
 const { randomBytes, createHmac, createHash } = require('node:crypto')
 const { WebSocketServer, WebSocket } = require('ws')
+
+const signalingBytes = 512 * 1024
+const signalingFrames = 512
 
 function integer (value, fallback, max = 86400) {
   const n = Number(value ?? fallback)
@@ -24,6 +28,7 @@ function configuration (env = process.env) {
     throw new Error('Configure TURN_URLS and a shared TURN_SECRET of at least 32 characters')
   }
   return {
+    ip: ipConfiguration(env),
     adminToken: env.ADMIN_TOKEN,
     dailyGB: env.MAX_DAILY_GB ? integer(env.MAX_DAILY_GB, undefined, 9000000) : 0,
     relayMbps: env.TURN_LIMIT_MBPS ? integer(env.TURN_LIMIT_MBPS, undefined, 1000000) : undefined,
@@ -40,10 +45,10 @@ function configuration (env = process.env) {
 }
 
 // One short-lived coturn REST credential per endpoint. Never send the shared key.
-function iceServers (config) {
+function iceServers (config, seconds = config.seconds) {
   const servers = config.stun ? [{ urls: [config.stun] }] : []
   if (config.turn.length) {
-    const until = Math.ceil(Date.now() / 1000) + config.seconds + config.setupSeconds
+    const until = Math.ceil(Date.now() / 1000) + seconds + config.setupSeconds
     const username = until + ':' + randomBytes(12).toString('hex')
     const credential = createHmac('sha1', config.secret).update(username).digest('base64')
     servers.push({ urls: config.turn, username, credential })
@@ -57,8 +62,9 @@ function createBroker (config = configuration()) {
   // Keep a reusable address reserved during setup and sharing as well as
   // while waiting. Its public digest cannot be used to register a host.
   const hosts = new Map()
-  const status = statusHandler(config, sessions, waiting)
-  const admin = adminHandler(config, sessions, waiting)
+  const limits = ipLimits(config.ip ?? ipConfiguration({}), reason => admin?.count(reason))
+  const status = statusHandler(config, sessions, waiting, limits)
+  const admin = adminHandler(config, sessions, waiting, limits)
   const server = createServer((req, res) => {
     if (req.url === '/api/status') return status(req, res)
     if (admin && (req.url === '/admin' || req.url === '/admin/data')) return admin(req, res)
@@ -75,23 +81,31 @@ function createBroker (config = configuration()) {
     path: '/v1',
     maxPayload: 128 * 1024,
     perMessageDeflate: false,
-    verifyClient: info => !info.origin
+    verifyClient (info, done) {
+      if (info.origin) return done(false, 401)
+      limits.connect(info.req, done)
+    }
   })
   function send (socket, message) {
     socket.send(JSON.stringify(message))
   }
   function finish (ws, code, reason) {
     if (ws.done) return
+    // Only penalize a sender for its own traffic. A pair-wide limit or
+    // backpressure from the receiving socket cannot establish fault.
+    if (reason === 'invalid' || code === 1009 || reason === 'hello' ||
+        ws.sentBytes > signalingBytes || ws.sentFrames > signalingFrames) limits.abnormal(ws.ipEntry)
     const pair = ws.pair
     if (pair) {
       clearTimeout(pair.timer)
       sessions.delete(pair)
+      limits.release(pair)
     }
     for (const client of pair?.clients || [ws]) {
       client.done = true
       clearTimeout(client.timer)
       if (client.room) {
-        waiting.delete(client.room)
+        if (waiting.delete(client.room)) client.ipEntry.waiting--
         hosts.delete(client.room)
       }
       client.close(code, reason)
@@ -125,17 +139,20 @@ function createBroker (config = configuration()) {
     if (!host || host.readyState !== WebSocket.OPEN) return finish(viewer, 4404, 'unavailable')
     if (sessions.size >= config.capacity) return finish(viewer, 4429, 'sessions:' + config.capacity)
     // Reserve synchronously, including setup, before notifying either side.
+    const pair = { clients: [host, viewer], notices: new Set() }
+    const rejected = limits.reserve(pair, config.seconds)
+    if (rejected) return finish(viewer, ...rejected)
     waiting.delete(room)
-    const pair = { clients: [host, viewer], notices: new Set(), bytes: 0, frames: 0 }
+    host.ipEntry.waiting--
     admin?.paired(pair)
     sessions.add(pair)
     pair.timer = setTimeout(() => finish(host, 4408, 'setup:' + config.setupSeconds), config.setupSeconds * 1000)
     for (const client of pair.clients) {
       clearTimeout(client.timer)
       client.pair = pair
-      const servers = iceServers(config)
+      const servers = iceServers(config, pair.seconds)
       client.turnUser = servers.find(item => item.username)?.username
-      send(client, { type: 'paired', seconds: config.seconds, iceServers: servers })
+      send(client, { type: 'paired', seconds: pair.seconds, iceServers: servers })
     }
   }
 
@@ -144,11 +161,12 @@ function createBroker (config = configuration()) {
     const pair = ws.pair
     if (binary && pair) {
       // Only TLS records for bounded signaling, never an unlimited media tunnel.
-      pair.bytes += data.length
       const other = pair.clients.find(client => client !== ws)
       if (other.readyState !== WebSocket.OPEN) return finish(ws, 4410, 'disconnected')
-      if (pair.bytes > 512 * 1024) return finish(ws, 4400, 'bytes:512')
-      if (++pair.frames > 512) return finish(ws, 4400, 'frames:512')
+      ws.sentBytes += data.length
+      ws.sentFrames++
+      if (ws.sentBytes + other.sentBytes > signalingBytes) return finish(ws, 4400, 'bytes:512')
+      if (ws.sentFrames + other.sentFrames > signalingFrames) return finish(ws, 4400, 'frames:512')
       if (other.bufferedAmount > 256 * 1024) return finish(ws, 4400, 'buffer:256')
       return other.send(data, { binary: true })
     }
@@ -159,9 +177,10 @@ function createBroker (config = configuration()) {
       if (message.type !== 'active' || ws.active) return finish(ws, 4400, 'invalid')
       ws.active = true
       if (!pair.clients.every(client => client.active)) return
-      admin?.started(pair)
+      const rejected = limits.start(pair)
+      if (rejected) return finish(ws, ...rejected)
       clearTimeout(pair.timer)
-      pair.timer = setTimeout(() => finish(ws, 4401, 'expired:' + config.seconds), config.seconds * 1000)
+      pair.timer = setTimeout(() => finish(ws, 4401, 'expired:' + pair.seconds), pair.seconds * 1000)
       for (const client of pair.clients) send(client, { type: 'started' })
       return
     }
@@ -178,6 +197,8 @@ function createBroker (config = configuration()) {
     }
     if (sessions.size >= config.capacity) return finish(ws, 4429, 'sessions:' + config.capacity)
     if (waiting.size >= config.waiting) return finish(ws, 4429, 'waiting:' + config.waiting)
+    const rejected = limits.wait(ws.ipEntry)
+    if (rejected) return finish(ws, ...rejected)
     clearTimeout(ws.timer)
     if (reusable) {
       const room = createHash('sha256').update(message.key).digest('hex')
@@ -186,11 +207,15 @@ function createBroker (config = configuration()) {
       hosts.set(room, ws)
     } else ws.room = randomBytes(16).toString('hex')
     waiting.set(ws.room, ws)
+    ws.ipEntry.waiting++
     ws.timer = setTimeout(() => finish(ws, 4408, 'invitation:' + config.waitSeconds), config.waitSeconds * 1000)
     send(ws, { type: 'waiting', room: ws.room, seconds: config.seconds })
   }
 
-  wss.on('connection', ws => {
+  wss.on('connection', (ws, req) => {
+    ws.ipEntry = req.ipEntry
+    ws.sentBytes = 0
+    ws.sentFrames = 0
     ws.timer = setTimeout(() => finish(ws, 4408, 'hello'), 5000)
     ws.alive = true
     ws.on('pong', () => { ws.alive = true })
@@ -200,6 +225,7 @@ function createBroker (config = configuration()) {
     ws.on('close', () => finish(ws, 4410, 'disconnected'))
     ws.on('error', err => {
       if (err.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') return finish(ws, 1009, 'size')
+      if (err.code?.startsWith('WS_ERR_')) return finish(ws, 4400, 'invalid')
       finish(ws, 4410, 'disconnected')
     })
     if (wss.clients.size > config.waiting + config.capacity * 2 + 32) finish(ws, 4429, 'connections')
@@ -218,9 +244,14 @@ function createBroker (config = configuration()) {
   server.once('close', () => {
     clearInterval(meter)
     clearInterval(heartbeat)
+    limits.close()
+    admin?.close()
   })
   server.shutdown = () => {
-    for (const ws of wss.clients) ws.terminate()
+    for (const ws of wss.clients) {
+      finish(ws, 4410, 'disconnected')
+      ws.terminate()
+    }
     wss.close()
     server.close()
   }

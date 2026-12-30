@@ -26,6 +26,10 @@ label{display:block;margin:22px 0 6px}input{width:100%;margin-bottom:16px;paddin
 [role=alert]{color:var(--amber);margin-top:14px}
 .metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
 .card{padding:18px 20px}.card strong{display:block;font-size:26px;letter-spacing:-1px;margin:6px 0}
+#trend{display:flex;align-items:center;gap:22px;margin-top:14px;padding:14px 20px}
+#trend div{min-width:150px}
+#bars{flex:1;height:64px;min-width:0;fill:var(--green)}
+#bars rect:hover{fill:var(--amber)}
 .list{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap;font-size:14px}
 th,td{padding:13px 18px}th{font-weight:550;background:var(--bg)}
 td{border-top:1px solid var(--line)}td[colspan]{padding:30px 10px;text-align:center;color:var(--muted)}
@@ -54,7 +58,7 @@ footer{margin-top:18px}
 </header>
 <form id="login">
   <h1>Server admin</h1>
-  <p>View live sessions and recent TURN events.</p>
+  <p>View live sessions, IP limits and TURN events.</p>
   <label for="token">Admin token</label>
   <input id="token" type="password" autocomplete="off" required maxlength="256">
   <button>View sessions</button>
@@ -62,10 +66,21 @@ footer{margin-top:18px}
 </form>
 <main hidden id="dashboard">
   <div class="row"><h1>Server activity</h1><p id="time" role="status"></p></div>
+  <p id="journal" role="alert" hidden>IP usage storage failed. Repair the database or its permissions and restart the broker to accept new sessions.</p>
   <div class="metrics">
     <div class="card"><p>Occupied slots</p><strong id="slots"></strong><small id="waiting"></small></div>
     <div class="card"><p>TURN relay</p><strong id="relay"></strong><small id="speed"></small></div>
     <div class="card"><p>Daily egress</p><strong id="usage"></strong><small id="meter"></small></div>
+  </div>
+  <div class="card" id="trend" hidden>
+    <div><p>Egress per minute</p><b id="latest"></b><p id="range"></p></div>
+    <svg id="bars" role="img" aria-label="Last 15 one-minute egress samples" viewBox="0 0 300 64" preserveAspectRatio="none"></svg>
+  </div>
+  <div class="row"><h2>IP limits</h2><p id="since"></p></div>
+  <div class="metrics">
+    <div class="card"><p>Upgrades rejected</p><strong id="upgrades"></strong><small id="sockets"></small></div>
+    <div class="card"><p>Invitations or joins rejected</p><strong id="denied"></strong><small id="reasons"></small></div>
+    <div class="card"><p>Abnormal connections</p><strong id="abnormal"></strong><small>Protocol errors or missing hello</small></div>
   </div>
   <div class="row"><h2>Live sessions</h2><p id="duration"></p></div>
   <div class="list">
@@ -113,7 +128,32 @@ function rows (id, data, empty) {
     }
   }
 }
-function render ({ checkedAt, sessions, invitations, turn, traffic, pairs, events, relayTls }) {
+function trend (egress) {
+  el('trend').hidden = !egress
+  el('bars').replaceChildren()
+  if (!egress) return
+  const mb = n => n == null ? 'Unavailable' : (n / 1e6).toLocaleString('en-US', { maximumFractionDigits: 3 }) + ' MB'
+  const values = egress.filter(s => s.bytes != null)
+  const peak = values.length ? Math.max(...values.map(s => s.bytes)) : null
+  el('latest').textContent = egress.length ? mb(egress.at(-1).bytes) + ' latest' : 'Collecting samples'
+  el('range').textContent = egress.length ? 'Peak ' + mb(peak) + ' · ' + egress.length + ' min' : 'Every 60 seconds'
+  for (const [i, sample] of egress.entries()) {
+    if (sample.bytes == null) continue
+    const bar = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+    const height = 2 + 62 * sample.bytes / (peak || 1)
+    bar.setAttribute('x', (15 - egress.length + i) * 20)
+    bar.setAttribute('width', 16)
+    bar.setAttribute('y', 64 - height)
+    bar.setAttribute('height', height)
+    bar.setAttribute('rx', 2)
+    const title = document.createElementNS(bar.namespaceURI, 'title')
+    title.textContent = time(sample.at) + ' UTC · ' + mb(sample.bytes)
+    bar.append(title)
+    el('bars').append(bar)
+  }
+}
+function render ({ checkedAt, sessions, invitations, turn, traffic, pairs, events, relayTls, admission: a, egress, journalFailed }) {
+  el('journal').hidden = !journalFailed
   el('time').textContent = 'Updated ' + time(checkedAt) + ' UTC · Every 5 s'
   el('slots').textContent = sessions.active + ' / ' + sessions.capacity
   el('waiting').textContent = invitations.waiting + ' / ' + invitations.capacity + ' waiting hosts'
@@ -121,7 +161,14 @@ function render ({ checkedAt, sessions, invitations, turn, traffic, pairs, event
   el('speed').textContent = (turn.limitMbps ? 'Rate setting · ' : '') + 'TLS ' + relayTls
   el('usage').textContent = !traffic ? 'Unlimited' : traffic.usedBytes === null ? 'Unavailable' : gb(traffic.usedBytes)
   el('meter').textContent = traffic ? gb(traffic.limitBytes) + ' limit · Resets 00:00 UTC' : 'No daily cap configured'
-  el('duration').textContent = sessions.maxSeconds + ' s per connected session'
+  trend(egress)
+  el('since').textContent = 'Since ' + new Date(a.since).toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+  el('upgrades').textContent = a.connections + a.rate + a.tracked + a.cooldown
+  el('sockets').textContent = a.connections + ' concurrent · ' + a.rate + ' rate · ' + a.cooldown + ' cooldown · ' + a.tracked + ' capacity'
+  el('denied').textContent = a.waiting + a.sessions + a.pairs + a.minutes + a.blocked
+  el('reasons').textContent = a.waiting + ' waiting · ' + a.sessions + ' simultaneous · ' + a.pairs + ' hourly · ' + a.minutes + ' daily · ' + a.blocked + ' cooldown'
+  el('abnormal').textContent = a.abnormal
+  el('duration').textContent = 'Up to ' + sessions.maxSeconds + ' s per connected session'
   rows('sessions', pairs.map(p => [
     p.id, p.startedAt ? 'Connected' : 'Setup', time(p.pairedAt),
     Math.max(0, Math.ceil((p.expiresAt - Date.parse(checkedAt)) / 1000)) + ' s',
@@ -134,9 +181,10 @@ function lock (message) {
   request?.abort()
   request = null
   el('controls').hidden = el('dashboard').hidden = true
+  el('journal').hidden = true
   el('sessions').replaceChildren()
   el('events').replaceChildren()
-  for (const field of document.querySelectorAll('.card > [id], #duration, #time')) field.textContent = ''
+  for (const field of document.querySelectorAll('.card [id], #duration, #time, #since')) field.textContent = ''
   el('login').hidden = false
   el('login').querySelector('button').disabled = false
   el('error').hidden = !message

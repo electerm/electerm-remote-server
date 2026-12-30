@@ -20,11 +20,12 @@ function monitorRelay (server, options) {
   return () => state
 }
 
-function snapshot (config, active, waiting, now = Date.now()) {
-  const usage = dailyUsage(config, now)
+function snapshot (config, active, waiting, now = Date.now(), meterFailed = false) {
+  // The public status consumer expects null usage during metering outages.
+  const usage = meterFailed ? null : dailyUsage(config, now)
   const relay = config.relayStatus?.() || 'unmonitored'
   let status = 'operational'
-  if (config.dailyGB && !usage) status = 'meter_unavailable'
+  if (meterFailed || (config.dailyGB && !usage)) status = 'meter_unavailable'
   else if (usage && usage.used >= usage.bytes) status = 'quota_exhausted'
   else if (active >= config.capacity) status = 'sessions_full'
   else if (waiting >= config.waiting) status = 'invitations_full'
@@ -48,14 +49,16 @@ function snapshot (config, active, waiting, now = Date.now()) {
   }
 }
 
-function statusHandler (config, sessions, waiting) {
+function statusHandler (config, sessions, waiting, limits) {
   let body
+  let meterFailed
   let expires = 0
   return (req, res) => {
     if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405, { Allow: 'GET, HEAD' }).end()
     const now = Date.now()
-    if (now >= expires) {
-      body = JSON.stringify(snapshot(config, sessions.size, waiting.size, now))
+    if (now >= expires || meterFailed !== limits?.failed) {
+      meterFailed = limits?.failed
+      body = JSON.stringify(snapshot(config, sessions.size, waiting.size, now, meterFailed))
       expires = now + 2000
     }
     res.writeHead(200, {

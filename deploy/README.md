@@ -42,6 +42,27 @@ delete just the `inet electerm_remote` table.
 To exercise a small remaining budget, rollover and recovery without affecting
 the host, run `sudo unshare -n bash check-quota.sh` from this directory.
 
+## TURN bandwidth
+
+For the public service profile use `MAX_DAILY_GB=100` with the meter above and
+`TURN_LIMIT_MBPS=5` for coturn. Keep the latter in the broker's private environment
+or an additional file such as `limits.env`. Leave the shared meter file separate.
+One decimal Mbps equals 125,000 bytes/s. At 5 Mbps use `max-bps=625000` per
+allocation per direction. Multiple allocations can contribute to a single session.
+
+On Linux, with a backup of the relay config and no live sessions, run the following
+as the user that owns the config. Use the same environment when starting the broker.
+
+```sh
+node --env-file=limits.env deploy/turn-rate.js /path/to/turnserver.conf
+```
+
+This opt-in helper rewrites just one existing numeric `max-bps` directive, using an
+atomic replacement with mode 0600. The relay must run as the same user. Restart
+coturn to load the change and the broker to refresh its display. Starting the broker
+alone only changes the display. Keep allocation quotas, overall bandwidth limits,
+peer restrictions and metering enabled independently.
+
 ## Optional coturn notices
 
 The stock TURN protocol may silently drop packets at the per-allocation speed
@@ -49,9 +70,8 @@ limit. On native Linux with coturn 4.19.2, run `python3 /path/to/coturn-notices.
 from a disposable copy of the coturn source tree and rebuild the whole server.
 Keep the original executable for rollback. Set `ELECTERM_NOTICE_SOCKET` to the
 same absolute Unix socket path in both processes, inside a private mode 0700
-directory owned by their common user. Start one broker only. Set
-`TURN_LIMIT_MBPS=10` on the broker if coturn uses `max-bps=1250000` bytes/s.
-This value labels the notice. Configure the actual rate in coturn.
+directory owned by their common user. Start one broker only. Keep the broker's
+`TURN_LIMIT_MBPS` in sync with coturn as described above.
 
 The hook reports the first speed or allocation limit per allocation, with the
 short-lived username, only to the local socket. It never sends passwords. The

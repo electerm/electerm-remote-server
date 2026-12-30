@@ -2,26 +2,60 @@ const { randomBytes, timingSafeEqual } = require('node:crypto')
 const { readFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { snapshot } = require('./status')
+const { dailyUsage } = require('./daily')
 
-function adminHandler (config, sessions, waiting) {
+function egressHistory (config) {
+  const samples = []
+  let previous = dailyUsage(config)
+  const timer = setInterval(() => {
+    const next = dailyUsage(config)
+    const bytes = next && previous && next.day === previous.day && next.used >= previous.used
+      ? next.used - previous.used
+      : null
+    samples.push({ at: Date.now(), bytes })
+    if (samples.length > 15) samples.shift()
+    previous = next
+  }, 60000).unref()
+  return { samples, close: () => clearInterval(timer) }
+}
+
+function adminHandler (config, sessions, waiting, limits) {
   if (!config.adminToken) return
   const expected = Buffer.from('Bearer ' + config.adminToken)
   const page = readFileSync(join(__dirname, 'admin.html'), 'utf8')
   const recent = []
+  const history = config.dailyGB && egressHistory(config)
+  const admission = {
+    since: Date.now(),
+    connections: 0,
+    rate: 0,
+    waiting: 0,
+    sessions: 0,
+    pairs: 0,
+    minutes: 0,
+    abnormal: 0,
+    cooldown: 0,
+    blocked: 0,
+    tracked: 0
+  }
 
   function report () {
     const now = Date.now()
-    const status = snapshot(config, sessions.size, waiting.size, now)
+    const status = snapshot(config, sessions.size, waiting.size, now, limits?.failed)
     return {
       ...status,
+      journalFailed: !!limits?.failed,
+      admission,
+      egress: history ? history.samples : null,
       turn: { configured: config.turn.length > 0, limitMbps: config.relayMbps ?? null },
       pairs: Array.from(sessions, pair => {
-        const { id, pairedAt, startedAt } = pair.admin
+        const { id, pairedAt } = pair.admin
+        const startedAt = pair.startedAt ?? null
         return {
           id,
           pairedAt,
           startedAt,
-          expiresAt: startedAt ? startedAt + config.seconds * 1000 : pairedAt + config.setupSeconds * 1000,
+          expiresAt: startedAt ? startedAt + pair.seconds * 1000 : pairedAt + config.setupSeconds * 1000,
           limits: [...pair.notices]
         }
       }),
@@ -54,12 +88,13 @@ function adminHandler (config, sessions, waiting) {
   }
 
   handle.paired = pair => {
-    pair.admin = { id: randomBytes(6).toString('hex'), pairedAt: Date.now(), startedAt: null, seen: new Set() }
+    pair.admin = { id: randomBytes(6).toString('hex'), pairedAt: Date.now(), seen: new Set() }
   }
-  handle.started = pair => { pair.admin.startedAt = Date.now() }
+  handle.count = reason => { admission[reason]++ }
+  handle.close = () => { if (history) history.close() }
   handle.record = (pair, endpoint, limit) => {
-    const { id, seen, startedAt } = pair.admin
-    const phase = startedAt ? 'connected' : 'setup'
+    const { id, seen } = pair.admin
+    const phase = pair.startedAt ? 'connected' : 'setup'
     const key = [endpoint, limit, phase].join('/')
     if (seen.has(key)) return
     seen.add(key)
@@ -70,4 +105,4 @@ function adminHandler (config, sessions, waiting) {
   return handle
 }
 
-module.exports = { adminHandler }
+module.exports = { adminHandler, egressHistory }

@@ -9,5 +9,8 @@
     "start": "node server.js",
     "test": "node --test"
   },
-  "dependencies": { "ws": "8.23.4" }
+  "dependencies": {
+    "ipaddr.js": "2.5.0",
+    "ws": "8.23.4"
+  }
 }

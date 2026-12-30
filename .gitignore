@@ -1,4 +1,6 @@
 node_modules/
 .env
+limits.env
 *.log
 *.pem
+*.sqlite*

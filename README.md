@@ -32,7 +32,9 @@ Use one server process for the whole pool. The Compose file publishes only to lo
 
 ```caddyfile
 remote.example.org {
-    reverse_proxy /v1 127.0.0.1:8787
+    reverse_proxy /v1 127.0.0.1:8787 {
+        header_up X-Real-IP {remote_host}
+    }
 }
 ```
 
@@ -41,6 +43,9 @@ Set limits in a local `.env` before starting. For example, allow five sessions o
 ```ini
 MAX_SESSIONS=5
 SESSION_SECONDS=3600
+CLIENT_IP_HEADER=x-real-ip
+# Set TRUSTED_PROXIES to the address from which the broker sees Caddy.
+# For native loopback forwarding, use TRUSTED_PROXIES=127.0.0.1,::1
 ```
 
 ```sh
@@ -55,7 +60,7 @@ Use `remote.example.org:443` as the custom server in Electerm. Keep the proxy's 
 | Environment variable | Default | Meaning |
 | --- | --- | --- |
 | `ADMIN_TOKEN` | unset | Enable the private read-only session dashboard with a separate random token |
-| `TURN_LIMIT_MBPS` | unset | Display the per-allocation rate configured separately in coturn |
+| `TURN_LIMIT_MBPS` | unset | Per-allocation Mbps for the [coturn helper](deploy/README.md#turn-bandwidth) and dashboard. Apply the helper separately. |
 | `MAX_DAILY_GB` | unset | Optional shared daily server egress in whole decimal GB. Requires an egress meter (below). |
 | `DAILY_USAGE_FILE` | `/run/electerm-remote/quota.json` | Read-only traffic report from the meter |
 | `MAX_SESSIONS` | 10 | Pool size including pairs still connecting |
@@ -68,6 +73,36 @@ Use `remote.example.org:443` as the custom server in Electerm. Keep the proxy's 
 | `BIND`, `PORT` | `127.0.0.1`, `8787` | Native Node listener. Compose binds the container internally and publishes on loopback |
 
 A join reserves a slot synchronously. Setup has a separate 60-second deadline. When full, new hosts and new joins get a capacity error. Existing sessions keep running. A rejected join leaves its waiting invitation usable until expiry. Disconnect, time limit, failed authentication or denied consent ends a pair and releases its slot. Closing or restarting the server ends its sessions. The daily traffic budget is shared by everyone using the same server.
+
+## Per-IP limits
+
+The broker enforces the following defaults without requiring a login or a client update. Use one broker process, including with PM2. The limits apply to both invitation types. Numeric settings accept positive whole numbers. Increase the values for users behind a shared NAT or for a private installation.
+
+| Environment variable | Default | What counts |
+| --- | ---: | --- |
+| `IP_MAX_CONNECTIONS` | 8 | Open WebSockets, including sockets waiting for their first message |
+| `IP_CONNECTIONS_PER_MINUTE` | 20 | Valid upgrade attempts in the past 60 seconds, including those over the concurrent socket limit |
+| `IP_MAX_WAITING` | 3 | Hosts waiting for a viewer |
+| `IP_MAX_SESSIONS` | 2 | Simultaneous pairs, including setup |
+| `IP_PAIRS_PER_HOUR` | 10 | Successful pairings in the past 60 minutes, including failed or abandoned setups |
+| `IP_DAILY_MINUTES` | 60 | Total connected session minutes per UTC day |
+| `IP_FAILURES_PER_MINUTE` | 5 | Malformed signaling, protocol errors, individual size or frame violations and missing initial messages in 60 seconds. Shared limits and receiver backpressure alone do not trigger cooldowns |
+| `IP_COOLDOWN_SECONDS` | 60 | Pause on new connections, invitations and pairings after the failure threshold |
+| `IPV6_PREFIX` | 64 | IPv6 network prefix length, 1–128. IPv4 and IPv4-mapped addresses count per IPv4 address |
+| `IP_MAX_TRACKED` | 50000 | Maximum IP groups in memory. At capacity, reject new groups until stale entries expire |
+| `IP_USAGE_FILE` | unset | Optional SQLite path for daily time across restarts. Use Node 22.13+ with built-in SQLite enabled |
+| `TRUSTED_PROXIES` | unset | Comma-separated proxy IPs or CIDRs. Only listed peers may supply client addresses |
+| `CLIENT_IP_HEADER` | `x-forwarded-for` | One of `x-forwarded-for`, `x-real-ip` or `cf-connecting-ip` |
+
+**Configure the proxy before serving multiple users.** By default the socket peer is the client. With a proxy this puts everyone in one group. In Docker the peer may be the bridge gateway. Identify the actual trusted peer for your network, keep the origin private and have the proxy overwrite the selected single-address header. For X-Forwarded-For the broker walks from right to left through trusted hops only. Missing or invalid addresses from a trusted peer fail with HTTP 400. For a Cloudflare origin, restrict access to your proxy and follow its [visitor IP guidance](https://developers.cloudflare.com/fundamentals/reference/http-headers/#trust-visitor-ip-headers). Keep trusted ranges current.
+
+Each pairing charges both endpoint groups once. Two peers in one group share one charge and use two sockets. Pairing consumes an hourly slot before ICE credentials are issued, even if setup fails. The broker reserves up to `SESSION_SECONDS` from both daily budgets and shortens the advertised lease, expiry and TURN credential lifetime to fit the smaller remaining whole-second allowance. Connected time starts when both endpoints send `active`. On close, unused time is released. Parallel sessions consume time separately. At 00:00 UTC, live reservations carry only their remaining time into the new day. These limits govern broker leases. They cannot measure direct media or revoke outstanding TURN allocations.
+
+The counters reset on restart by default. For persistent daily charges, run `mkdir -m 700 state` as the broker user in its working directory and set `IP_USAGE_FILE=state/ip-usage.sqlite`. The Linux egress meter owns a separate private directory. On read-only containers mount a writable directory owned by the container's Node user at `/app/state`.
+
+The database holds day-specific IP hashes and charged milliseconds. Protect it as sensitive data. It is pruned daily. Both endpoints are charged in a single transaction. When a session starts across a UTC day boundary, the journal also reserves its next-day portion. After a crash an unreturned reservation can count in full. A database fault blocks new admissions and sets the public status to `meter_unavailable`. Check the admin warning, repair the database or permissions and restart the broker. Short windows, cooldowns and dashboard counters stay in memory.
+
+Upgrade limits send HTTP 429 with `Retry-After` and `X-Electerm-Limit` (`connections:N` or `rate:N`). After upgrade, existing clients receive 4429 with `waiting:N`, `sessions:N` or the generic `connections` for hourly, daily time or cooldown limits. The admin page distinguishes the reasons. The shared daily egress limit still uses 4420.
 
 ## Daily traffic limit
 
@@ -122,6 +157,8 @@ Bearer header on each data request. **Lock** or reload to clear it. The view
 refreshes every five seconds. Anonymous IDs last for one pair. A slot is
 occupied from pairing through setup and the connected session. The countdown
 switches to the session lease once both endpoints confirm their channels.
+
+The **IP limits** cards count rejections and abnormal connections since broker startup. When metering is enabled, the chart shows up to 15 one-minute increments of aggregate egress. Gaps indicate missing readings or a reset. No client addresses or IP hashes are included in the admin report. These metrics are private and do not change the public status API.
 
 The [coturn notice hook](deploy/README.md#optional-coturn-notices) supplies
 the event list. The dashboard shows up to 50 events from the last 15 minutes,
